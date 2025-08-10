@@ -1,0 +1,366 @@
+---
+title: "Prognoza PKB w USA"
+subtitle: "Analiza szeregów czasowych"
+author: "Wiktoria Gałdusińska" 
+date: "2024-01-12"
+header-includes:
+   - \usepackage[OT4]{polski}
+   - \usepackage[utf8]{inputenc}
+   - \usepackage{graphicx}
+   - \usepackage{float}
+   - \usepackage{caption}
+   - \usepackage{verbatim}
+output: 
+  pdf_document:
+    toc: true
+    toc_depth: 4
+    fig_caption: yes
+    fig_width: 7
+    fig_height: 4 
+    number_sections: true
+fontsize: 12pt 
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, eval=TRUE)
+knitr::opts_chunk$set(warning=FALSE, message = FALSE, comment=NULL) 
+knitr::opts_chunk$set(fig.pos = "H", out.extra = "", fig.align = "center")
+```
+
+\newpage
+
+```{r paczki, echo=FALSE}
+library(fpp2)
+library(forecast)
+library(xtable)
+library(ggplot2)
+library(expsmooth)
+```
+
+# Porównanie modeli (S)ARIMA i ETS
+
+Celem zadania jest porównanie dokładności prognoz skontruowanych na bazie modeli (S)ARIMA i ETS dla dwóch szeregów czasowych charakteryzujących się występowaniem trendu lub sezonowości. Analiza pomoże rozstrzygnąć, które podejście do modelowania wydaje się bardziej adekwatne dla poszczególnych szeregów.
+
+## Szereg \textbf{usgdp}
+
+Pierwszym badanym szeregiem będzie szereg \textbf{usgdp}, zawierający kwartalne wartości produktu krajowego brutto w USA w latach 1947-2006.
+
+```{r, fig.height=5, fig.cap="Wykres danych usgdp"}
+dane <- usgdp
+autoplot(dane, main="Dane usgdp", ylab="USD")
+```
+
+Na podstawie wykresu można stwierdzić, że dane charakteryzują się występowaniem trendu wzrostowego i brakiem sezonowości. 
+
+\newpage
+
+### Podział na część uczącą i testową
+
+Dane podzielono na część uczącą (okres 1947-1993, co stanowi ok. 80% danych) oraz część testową (1994-2006, ok. 20% danych).
+
+```{r, fig.height=5, fig.cap="Dane usgdp podzielone na część uczącą i testową"}
+dane.train <- window(dane, end=c(1993, 4))
+dane.test  <- window(dane, start=c(1994, 1))
+autoplot(cbind(dane.test, dane.train), main="Podział na część uczącą i testową", ylab="USD")
+
+h <- length(dane.test)
+```
+
+### Przekształcenia wstępne części uczącej danych
+
+Dla danych testowych zbadano potrzebę zastosowania przekształceń wstępnych wykorzystując funkcje \verb|BoxCox.lambda()| oraz \verb|ndiffs()|.
+
+```{r}
+cat("BoxCox lambda:", BoxCox.lambda(dane.train), "\n")
+cat("BoxCox lambda (loglik method):", BoxCox.lambda(dane.train, method = "loglik"), "\n")
+cat("Liczba różnicowań:", ndiffs(dane.train), "\n")
+```
+
+Wbudowane metody sugerują zastosowanie transformacji Boxa-Coxa oraz dwukrotne różnicowanie. Zastosowano zatem transformację Boxa-Coxa z parametrem $\lambda=0.3$.
+
+```{r, fig.height=3, fig.cap="Dane usgdp po zastosowaniu transformacji Boxa-Coxa z parametrem $\\lambda=0.3$"}
+lambda <- 0.3
+dane.train.BC <- BoxCox(dane.train, lambda=lambda)
+autoplot(dane.train.BC, main="Dane po transormacji Boxa-Coxa")
+```
+
+Trend obecny w przekształconych danych zbliżony jest do funkcji liniowej, zatem w celu jego eliminacji można zastosować jednokrotne różnicowanie. Funkcja \verb|ndiffs()| również wskazuje potrzebę zastosowania jednokrotnego różnicowania zwykłego.
+
+```{r}
+cat("Liczba różnicowań:", ndiffs(dane.train.BC), "\n")
+```
+
+```{r, fig.height=4, fig.cap="Wykres danych, funkcji ACF i PACF dla danych usgdp po zastosowaniu transformacji Boxa-Coxa z parametrem $\\lambda=0.3$ oraz różnicowaniu zwykłym"}
+dane.train.BC.diff <- diff(dane.train.BC)
+ggtsdisplay(dane.train.BC.diff, main="Dane po transformacji Boxa-Coxa i różnicowaniu")
+```
+
+### Dobór modeli
+
+W celu identyfikacji modeli wyznaczono również średnią przekształconego szeregu.
+
+```{r}
+cat("Średnia przekształconego zbioru uczącego:", mean(dane.train.BC.diff), "\n")
+```
+
+Średnia przekształconych danych jest różna od zera (w istotny dla analizowanych danych sposób), zatem wskazane jest uwzględnienie dryfu w modelu.
+
+Na podstawie wykresu przekształconych danych wybrano cztery modele:
+
+```{=tex}
+\begin{itemize}
+\item ARIMA(12,1,12) bez dryfu,
+\item ARIMA(12,1,12) z dryfem,
+\item ARIMA(12,1,1) bez dryfu,
+\item ARIMA(12,1,1) z dryfem.
+\end{itemize}
+```
+```{r}
+model1 <- Arima(dane.train, order=c(12,1,12), lambda=lambda)
+model2 <- Arima(dane.train, order=c(12,1,12), lambda=lambda, include.drift = TRUE)
+model3 <- Arima(dane.train, order=c(12,1,1), lambda=lambda)
+model4 <- Arima(dane.train, order=c(12,1,1), lambda=lambda, include.drift = TRUE)
+```
+
+Sprawdzono również model sugerowany przez funkcję \verb|auto.arima()| względem kryteriów AICC oraz BIC, czyli ARIMA(1,1,0) z dryfem oraz $\lambda=0.3$.
+
+```{r, echo=TRUE}
+(model5 <- auto.arima(dane.train, lambda=lambda, ic="aicc"))
+(model6 <- auto.arima(dane.train, lambda=lambda, ic="bic"))
+```
+
+### Diagnostyka modeli
+
+Dokonano weryfikacji poprawności dopasowania proponowanych modeli do danych. W tym celu przedstawiono wykresy residuów oraz wykorzystano funkcję \verb|tsdiag()|.
+
+```{r, fig.height=8, fig.width=7, fig.cap="Wykresy residuów oraz funkcji ACF dla modelu ARIMA(12,1,12) bez dryfu"}
+ggtsdisplay(residuals(model1), plot.type = "histogram", main="Diagnostyka - ARIMA(12,1,12) bez dryfu")
+```
+```{r, fig.height=8.5, fig.width=7, fig.cap="Diagnostyka dla modelu ARIMA(12,1,12) bez dryfu"}
+tsdiag(model1, main="Diagnostyka - ARIMA(12,1,12) bez dryfu")
+```
+
+```{r, fig.height=8.5, fig.width=7, fig.cap="Wykresy residuów oraz funkcji ACF dla modelu ARIMA(12,1,12) z dryfem"}
+ggtsdisplay(residuals(model2), plot.type = "histogram", main="Diagnostyka - ARIMA(12,1,12) z dryfem")
+```
+```{r, fig.height=8.5, fig.width=7, fig.cap="Diagnostyka dla modelu ARIMA(12,1,12) z dryfem"}
+tsdiag(model2, main="Diagnostyka - ARIMA(12,1,12) z dryfem")
+```
+
+```{r, fig.height=8.5, fig.width=7, fig.cap="Wykresy residuów oraz funkcji ACF dla modelu ARIMA(12,1,1) bez dryfu"}
+ggtsdisplay(residuals(model3), plot.type = "histogram", main="Diagnostyka - ARIMA(12,1,1) bez dryfu")
+```
+```{r, fig.height=8.5, fig.width=7, fig.cap="Diagnostyka dla modelu ARIMA(12,1,1) bez dryfu"}
+tsdiag(model3, main="Diagnostyka - ARIMA(12,1,1) bez dryfu")
+```
+
+```{r, fig.height=8.5, fig.width=7, fig.cap="Wykresy residuów oraz funkcji ACF dla modelu ARIMA(12,1,1) z dryfem"}
+ggtsdisplay(residuals(model4), plot.type = "histogram", main="Diagnostyka - ARIMA(12,1,1) z dryfem")
+```
+```{r, fig.height=8.5, fig.width=7, fig.cap="Diagnostyka dla modelu ARIMA(12,1,1) z dryfem"}
+tsdiag(model4, main="Diagnostyka - ARIMA(12,1,1) z dryfem")
+```
+
+```{r, fig.height=8.5, fig.width=7, fig.cap="Wykresy residuów oraz funkcji ACF dla modelu ARIMA(1,1,0) z dryfem"}
+ggtsdisplay(residuals(model5), plot.type = "histogram", main="Diagnostyka - ARIMA(1,1,0) z dryfem")
+```
+```{r, fig.height=8, fig.width=7, fig.cap="Diagnostyka dla modelu ARIMA(1,1,0) z dryfem"}
+tsdiag(model5, main="Diagnostyka - ARIMA(1,1,0) z dryfem")
+```
+
+Na podstawie wykresów można spekulować, że pierwsze cztery modele są lepiej dopasowane do danych niż ostatni, czyli proponowany przez funkcję \verb|auto.arima()| model. Mimo tego, utworzono prognozy dla każdego z rozważanych modeli.
+
+### Prognoza
+
+```{r}
+forecast1 <- forecast::forecast(model1, h = h)
+forecast2 <- forecast::forecast(model2, h = h)
+forecast3 <- forecast::forecast(model3, h = h)
+forecast4 <- forecast::forecast(model4, h = h)
+forecast5 <- forecast::forecast(model5, h = h)
+```
+
+```{r, fig.width=7, fig.cap="Prognoza dla modelu ARIMA(12,1,12) bez dryfu"}
+autoplot(forecast1, ylab = "USD") + autolayer(dane.test)
+```
+```{r, fig.width=7, fig.cap="Prognoza dla modelu ARIMA(12,1,12) z dryfem"}
+autoplot(forecast2, ylab = "USD") + autolayer(dane.test)
+```
+```{r, fig.width=7, fig.cap="Prognoza dla modelu ARIMA(12,1,1) bez dryfu"}
+autoplot(forecast3, ylab = "USD") + autolayer(dane.test)
+```
+```{r, fig.width=7, fig.cap="Prognoza dla modelu ARIMA(12,1,1) z dryfem"}
+autoplot(forecast4, ylab = "USD") + autolayer(dane.test)
+```
+```{r, fig.width=7, fig.cap="Prognoza dla modelu ARIMA(1,1,0) z dryfem"}
+autoplot(forecast5, ylab = "USD") + autolayer(dane.test)
+```
+
+### Ocena dokładności prognoz
+
+W celu oceny dokładności prognoz porównano dane prognozowane przez modele z rzeczywistymi wartościami szeregu \verb|dane.test|. Do analizy wybrano kryteria RMSE (pierwiastek z średniego kwadratu różnic między prognozowanymi a rzeczywistymi wartościami), MAPE (średni błąd procentowy między prognozowanymi a rzeczywistymi wartościami) i MASE (średni bezwzględny błąd skalowany).
+
+```{r}
+miary <- function(forecasts_list, dane.test) {
+  n <- length(forecasts_list)
+  m <- matrix(nrow = n, ncol = 3)
+  rnam <- c()
+  for (i in 1:n) {
+    #print(forecasts_list[[i]]$method)
+    m[i, 1] <- accuracy(forecasts_list[[i]], dane.test)[2, "RMSE"]
+    m[i, 2] <- accuracy(forecasts_list[[i]], dane.test)[2, "MAPE"]
+    m[i, 3] <- accuracy(forecasts_list[[i]], dane.test)[2, "MASE"]
+    rnam <- cbind(rnam, forecasts_list[[i]]$method)
+  }
+  colnames(m) <- c("RMSE", "MAPE", "MASE")
+  rownames(m) <- rnam
+  tab <- xtable(m, row.names = TRUE, caption = 
+                  "Porównanie miar dokładności wybranych prognoz ")
+  print(tab, type = "latex", table.placement = "H", comment=FALSE)
+}
+```
+
+```{r, results='asis'}
+miary(list(forecast1, forecast2, forecast3, forecast4, forecast5), dane.test)
+```
+
+Porównując wartości miar ocen dokładności można stwierdzić, że najlepszym z rozważanych modeli jest model drugi, czyli ARIMA(12, 1, 12) z dryfem.
+
+\newpage
+
+### Model ETS
+
+Rozważono sześć modeli wygładzania wykładniczego:
+
+```{=tex}
+\begin{itemize}
+\item ETS(M, A, N),
+\item ETS(M, Ad, N),
+\item ETS(M, M, N),
+\item ETS(M, Md, N),
+\item ETS(A, A, N) z transformacją Boxa-Coxa,
+\item ETS(A, Ad, N) z transformacją Boxa-Coxa,
+\end{itemize}
+```
+gdzie parametry odpowiadają kolejno za:
+
+```{=tex}
+\begin{enumerate}
+\item rodzaj występujących zakłóceń (A - addytywne, M - multiplikatywne, Z - wybrane automatycznie),
+\item rodzaj występującego trendu (N - brak, A - addytywny, Ad - tłumiony addytywny, M - multiplikatywny, Md - tłumiony multiplikatywny, Z - wybrane automatycznie),
+\item rodzaj występującej sezonowości (N - brak, A - addytywny, M - multiplikatywny, Z - wybrany automatycznie).
+\end{enumerate}
+```
+
+```{r}
+dane.ets1 <- ets(dane.train)
+dane.ets2 <- ets(dane.train, damped=TRUE)
+dane.ets3 <- ets(dane.train, model="MMN")
+dane.ets4 <- ets(dane.train, model="MMN", damped = TRUE)
+dane.ets5 <- ets(dane.train, lambda=lambda)
+dane.ets6 <- ets(dane.train, lambda=lambda, damped=TRUE)
+```
+
+### Diagnostyka modeli
+
+Dokonano analizy reszt proponowanych modeli wygładzania wykładniczego. W tym celu wykorzystano funkcję \verb|residuals()|, która zwraca wykresy reszt, funkcję ACF i p-wartość testu Ljugi-Boxa.
+
+```{r, fig.height=7.5, fig.width=7, fig.cap="Wykres reszt i funkcji ACF dla modelu ETS(M, A, N)"}
+checkresiduals(dane.ets1)
+```
+```{r, fig.height=7.5, fig.width=7, fig.cap="Wykres reszt i funkcji ACF dla modelu ETS(M, Ad, N)"}
+checkresiduals(dane.ets2)
+```
+```{r, fig.height=7.5, fig.width=7, fig.cap="Wykres reszt i funkcji ACF dla modelu ETS(M, M, N)"}
+checkresiduals(dane.ets3)
+```
+```{r, fig.height=7.5, fig.width=7, fig.cap="Wykres reszt i funkcji ACF dla modelu ETS(M, Md, N)"}
+checkresiduals(dane.ets4)
+```
+```{r, fig.height=7.5, fig.width=7, fig.cap="Wykres reszt i funkcji ACF dla modelu ETS(A, A, N) z transformacją Boxa-Coxa"}
+checkresiduals(dane.ets5)
+```
+```{r, fig.height=7.5, fig.width=7, fig.cap="Wykres reszt i funkcji ACF dla modelu ETS(A, Ad, N) z transformacją Boxa-Coxa"}
+checkresiduals(dane.ets6)
+```
+
+### Prognozowanie
+
+```{r}
+dane.ets.prognoza1 <- forecast::forecast(dane.ets1, h=h)
+dane.ets.prognoza2 <- forecast::forecast(dane.ets2, h=h)
+dane.ets.prognoza3 <- forecast::forecast(dane.ets3, h=h)
+dane.ets.prognoza4 <- forecast::forecast(dane.ets4, h=h)
+dane.ets.prognoza5 <- forecast::forecast(dane.ets5, h=h)
+dane.ets.prognoza6 <- forecast::forecast(dane.ets6, h=h)
+```
+
+```{r, fig.width=7, fig.cap="Prognoza dla modelu ETS(M, A, N)"}
+autoplot(dane.ets.prognoza1, ylab = "USD") + autolayer(dane.test)
+```
+```{r, fig.width=7, fig.cap="Prognoza dla modelu ETS(M, Ad, N)"}
+autoplot(dane.ets.prognoza2, ylab = "USD") + autolayer(dane.test)
+```
+```{r, fig.width=7, fig.cap="Prognoza dla modelu ETS(M, M, N)"}
+autoplot(dane.ets.prognoza3, ylab = "USD") + autolayer(dane.test)
+```
+```{r, fig.width=7, fig.cap="Prognoza dla modelu ETS(M, Md, N)"}
+autoplot(dane.ets.prognoza4, ylab = "USD") + autolayer(dane.test)
+```
+```{r, fig.width=7, fig.cap="Prognoza dla modelu ETS(A, A, N) z transformacją Boxa-Coxa"}
+autoplot(dane.ets.prognoza5, ylab = "USD") + autolayer(dane.test)
+```
+```{r, fig.width=7, fig.cap="Prognoza dla modelu ETS(A, Ad, N) z transformacją Boxa-Coxa"}
+autoplot(dane.ets.prognoza6, ylab = "USD") + autolayer(dane.test)
+```
+
+```{r, results='asis'}
+miary(list(dane.ets.prognoza1, dane.ets.prognoza2,
+           dane.ets.prognoza3, dane.ets.prognoza4,
+           dane.ets.prognoza5, dane.ets.prognoza6), dane.test)
+```
+
+Po wstępnej analizie można stwierdzić, że lepsze wydają się prognozy bez wygaszenia trendu. Porównując miary ocen dokładności zauważono, że najlepiej dopasowanym modelem jest model trzeci, czyli ETS z błędem multiplikatywnym i trendem multiplikatywnym.
+
+### Metoda naiwna
+
+Do prognozowania wykorzystano również proste metody takie jak standardowa metoda naiwna oraz metoda uwzględniająca dryf.
+
+```{r}
+dane.forecast.naive <- naive(x = dane.train, h = h)
+dane.forecast.rwf <- rwf(x = dane.train, drift = TRUE, h = h)
+```
+```{r, fig.cap="Prognoza dla standardowej metody naiwnej"}
+autoplot(dane.forecast.naive, main = "Standardowa metoda naiwna", ylab = "USD") + autolayer(dane.test)
+```
+```{r, fig.cap="Prognoza dla metody naiwnej uwzględniającej dryf"}
+autoplot(dane.forecast.rwf, main = "Metoda uwzględniająca dryf", ylab = "USD") + autolayer(dane.test)
+```
+
+```{r, results='asis'}
+miary(list(dane.forecast.naive, dane.forecast.rwf), dane.test)
+```
+
+Zdecydowanie lepszą dokładnością prognoz charakteryzuje się model drugi, skonstruowany przy pomocy metody naiwnej uwzględniającej dryf.
+
+### Wybór najlepszego modelu
+
+W celu ustalenia najlepiej dopasowanego modelu, porównano najlepszy model z każdej z rozważanych grup, czyli ARIMA(12, 1, 12) z dryfem, ETS z błędem multiplikatywnym i trendem multiplikatywnym oraz model oparty na naiwnej metodzie uwzględniającej dryf.
+
+```{r, fig.cap="Zestawienie najlepszych z rozważanych modeli"}
+autoplot(cbind(dane.test,
+               ARIMA=forecast2$mean,
+               ETS=dane.ets.prognoza3$mean,
+               naive=dane.forecast.rwf$mean),
+         main="Porównanie dokładności prognoz względem zbioru testowego", ylab="USD", lwd=0.75)
+```
+
+```{r, results='asis'}
+miary(list(forecast2, dane.ets.prognoza3, dane.forecast.rwf), dane.test)
+```
+
+Porównując miary dokładności oraz wykresy najlepszych modeli z każdej grupy stwierdzono, że najlepiej dopasowanym modelem predykcyjnym jest wygładzanie wykładnicze ETS(M,M,N).
+
+## Podsumowanie
+
+Porównanie metod sugeruje, że modele uzyskane przy pomocy wygładzania wykładniczego z odpowiednimi parametrami lepiej prognozują dane.
